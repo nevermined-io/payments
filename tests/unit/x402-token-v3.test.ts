@@ -130,9 +130,9 @@ describe('detectAccessTokenVersion', () => {
 
 describe('isAccessTokenAlreadyUsed', () => {
   test('matches the BCK.X402.0059 code and nothing else', () => {
-    expect(
-      isAccessTokenAlreadyUsed(new PaymentsError('spent', X402_TOKEN_ALREADY_USED_CODE)),
-    ).toBe(true)
+    expect(isAccessTokenAlreadyUsed(new PaymentsError('spent', X402_TOKEN_ALREADY_USED_CODE))).toBe(
+      true,
+    )
     // A forgery is a different failure and must not be collapsed into "re-mint".
     expect(isAccessTokenAlreadyUsed(new PaymentsError('forged', 'BCK.X402.0005'))).toBe(false)
     expect(isAccessTokenAlreadyUsed(new PaymentsError('boom'))).toBe(false)
@@ -524,7 +524,9 @@ describe('settlePermissions — a 200 that did not burn is not silent', () => {
   test('a 200 whose body has no success field is reported too', async () => {
     // Reading an absent `success` as a success is the failure this warning
     // exists to prevent.
-    global.fetch = jest.fn(async () => jsonResponse({ transaction: '0xtx' })) as unknown as typeof fetch
+    global.fetch = jest.fn(async () =>
+      jsonResponse({ transaction: '0xtx' }),
+    ) as unknown as typeof fetch
 
     await settle()
 

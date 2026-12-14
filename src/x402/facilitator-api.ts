@@ -672,12 +672,9 @@ export class FacilitatorAPI extends BasePaymentsAPI {
       // `errorReason`, and is returned verbatim because the reason, the billing
       // model and the credit fields are what the caller needs to react.
       //
-      // Returned, but not unremarked. The settlement object does reach callers
-      // (the Express middleware base64s it into `payment-response` and hands it
-      // to `onAfterSettle`; the LangChain decorator stores it as
-      // `lastSettlement()`), but of the in-tree consumers only the MCP paywall
-      // actually branches on `success` — so a caller that forgets to check it
-      // serves a request it was never paid for with nothing in the log.
+      // Returned, but not unremarked. Every consumer must check `success`:
+      // receiving a result does not establish a completed payment. This
+      // warning helps callers that have not yet added that check.
       //
       // `!== true` rather than `=== false`: a 200 whose body has no `success`
       // at all is not a settlement either, and reading an absent field as a
