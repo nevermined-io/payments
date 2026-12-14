@@ -185,8 +185,9 @@ export interface PaymentMiddlewareOptions {
    * - **x402 verification**: the hook TAKES OVER the response. It is called instead of the
    *   402 and nothing is written after it, so a handler that writes nothing
    *   leaves the request hanging.
-   * - **x402 settlement**: the hook is awaited; a definite denial gets a
-   *   fallback 402 if the hook supplies no response or throws.
+   * - **x402 settlement**: the hook is awaited for definite denials, with a
+   *   fallback 402 if it supplies no response or throws. Unknown outcomes are
+   *   logged without calling this response-owning hook, so paid output is delivered.
    * - **MPP**: the hook only NOTIFIES. The middleware keeps ownership and
    *   still sends the fresh challenge the documented retry loop needs —
    *   guarded on `res.headersSent`, so a hook that answers the request itself
@@ -1515,8 +1516,8 @@ export function paywall(
         let settlementStarted = false
         let settlementFailure: unknown = null
 
-        // Settlement hooks observe failures, including ones discovered after
-        // a stream flushed. A broken observer must not release a buffered body.
+        // Settlement hooks handle definite failures, including ones discovered
+        // after a stream flushed. A broken observer must not release a buffered body.
         const reportSettlementFailure = async (error: unknown, definite = true): Promise<void> => {
           if (definite) {
             paymentContext.creditsToSettle = 0
@@ -1531,6 +1532,9 @@ export function paywall(
             console.error('Payment settlement failed:', error)
           } else {
             console.warn('Payment settlement outcome unknown (payment may have completed):', error)
+            // Existing hooks own the response and may send a denial. An unknown
+            // outcome may already be paid, so preserve the handler's response.
+            return
           }
           if (onPaymentError) {
             try {

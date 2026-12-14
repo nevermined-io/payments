@@ -202,7 +202,9 @@ describe('paymentMiddleware settlement coverage (#1728)', () => {
       expect(result.body).not.toContain('private settlement detail')
       expect(result.paymentResponseHeader).toBeUndefined()
       expect(onAfterSettle).not.toHaveBeenCalled()
-      expect(onPaymentError).toHaveBeenCalledWith(failure, expect.anything(), expect.anything())
+      if (status === 402)
+        expect(onPaymentError).toHaveBeenCalledWith(failure, expect.anything(), expect.anything())
+      else expect(onPaymentError).not.toHaveBeenCalled()
       expect(settle).toHaveBeenCalledTimes(1)
       expect(context.creditsToSettle).toBe(status === 200 ? 1 : 0)
       if (status === 200)
@@ -213,6 +215,35 @@ describe('paymentMiddleware settlement coverage (#1728)', () => {
       await close()
     }
   })
+
+  test.each([408, 425, 429, 503, undefined])(
+    'a response-owning error hook cannot replace output on unknown settlement HTTP %s',
+    async (httpStatus) => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+      const failure = Object.assign(new Error('private settlement detail'), { httpStatus })
+      const onPaymentError = jest.fn((_error, _req, res: Response) => {
+        res.status(402).json({ error: 'custom denial' })
+      })
+      const settle = jest.fn().mockRejectedValue(failure)
+      const { port, close } = await startServer(
+        (_req, res) => res.json({ answer: 'protected output' }),
+        settle,
+        { onPaymentError },
+      )
+      try {
+        const result = await postWithToken(port)
+        expect(result.status).toBe(200)
+        expect(JSON.parse(result.body)).toEqual({ answer: 'protected output' })
+        expect(result.paymentResponseHeader).toBeUndefined()
+        expect(onPaymentError).not.toHaveBeenCalled()
+        expect(settle).toHaveBeenCalledTimes(1)
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('outcome unknown'), failure)
+      } finally {
+        warn.mockRestore()
+        await close()
+      }
+    },
+  )
 
   test.each([false, true])(
     'a broken error observer cannot release a denied body (async=%s)',
@@ -228,12 +259,10 @@ describe('paymentMiddleware settlement coverage (#1728)', () => {
         (_req, res) => {
           res.json({ secret: 'protected output' })
         },
-        jest
-          .fn()
-          .mockResolvedValue({
-            ...baseSettlement,
-            success: false,
-          } satisfies SettlePermissionsResult),
+        jest.fn().mockResolvedValue({
+          ...baseSettlement,
+          success: false,
+        } satisfies SettlePermissionsResult),
         { onPaymentError },
       )
       try {
