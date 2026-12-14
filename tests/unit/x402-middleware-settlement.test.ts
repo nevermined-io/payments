@@ -124,7 +124,7 @@ describe('paymentMiddleware settlement coverage (#1728)', () => {
       errorReason: 'private settlement detail',
       transaction: '',
       network: 'eip155:84532',
-    })
+    } satisfies SettlePermissionsResult)
     const { port, close } = await startServer(
       (req, res) => {
         context = (req as any).paymentContext
@@ -228,7 +228,12 @@ describe('paymentMiddleware settlement coverage (#1728)', () => {
         (_req, res) => {
           res.json({ secret: 'protected output' })
         },
-        jest.fn().mockResolvedValue({ ...baseSettlement, success: false }),
+        jest
+          .fn()
+          .mockResolvedValue({
+            ...baseSettlement,
+            success: false,
+          } satisfies SettlePermissionsResult),
         { onPaymentError },
       )
       try {
@@ -262,7 +267,9 @@ describe('paymentMiddleware settlement coverage (#1728)', () => {
       (_req, res) => {
         res.json({ secret: 'protected output' })
       },
-      jest.fn().mockResolvedValue({ ...baseSettlement, success: false }),
+      jest
+        .fn()
+        .mockResolvedValue({ ...baseSettlement, success: false } satisfies SettlePermissionsResult),
       { onPaymentError },
     )
     try {
@@ -313,7 +320,9 @@ describe('paymentMiddleware settlement coverage (#1728)', () => {
         res.setHeader('Transfer-Encoding', 'chunked')
         res.end('protected output')
       },
-      jest.fn().mockResolvedValue({ ...baseSettlement, success: false }),
+      jest
+        .fn()
+        .mockResolvedValue({ ...baseSettlement, success: false } satisfies SettlePermissionsResult),
     )
     try {
       const result = await postWithToken(port)
