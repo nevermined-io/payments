@@ -130,9 +130,9 @@ describe('detectAccessTokenVersion', () => {
 
 describe('isAccessTokenAlreadyUsed', () => {
   test('matches the BCK.X402.0059 code and nothing else', () => {
-    expect(
-      isAccessTokenAlreadyUsed(new PaymentsError('spent', X402_TOKEN_ALREADY_USED_CODE)),
-    ).toBe(true)
+    expect(isAccessTokenAlreadyUsed(new PaymentsError('spent', X402_TOKEN_ALREADY_USED_CODE))).toBe(
+      true,
+    )
     // A forgery is a different failure and must not be collapsed into "re-mint".
     expect(isAccessTokenAlreadyUsed(new PaymentsError('forged', 'BCK.X402.0005'))).toBe(false)
     expect(isAccessTokenAlreadyUsed(new PaymentsError('boom'))).toBe(false)
@@ -267,7 +267,7 @@ describe('getX402AccessToken — malformed mint responses', () => {
   })
 })
 
-describe('settlePermissions — BCK.X402.0059 is its own, actionable error', () => {
+describe('settlePermissions — raised errors preserve status and actionable codes', () => {
   let originalFetch: typeof fetch
   let payments: Payments
 
@@ -292,6 +292,16 @@ describe('settlePermissions — BCK.X402.0059 is its own, actionable error', () 
       }),
       x402AccessToken: v3Token(),
     })
+
+  test.each([400, 402, 408, 429, 500, 503])(
+    'preserves HTTP %s independently of the backend code',
+    async (status) => {
+      globalThis.fetch = jest
+        .fn()
+        .mockResolvedValue(jsonResponse({ code: 'BCK.X402.TEST', message: 'refusal' }, status))
+      await expect(settle()).rejects.toMatchObject({ code: 'BCK.X402.TEST', httpStatus: status })
+    },
+  )
 
   test('a second settle of a v3 token surfaces the spent-token guidance', async () => {
     global.fetch = jest.fn(async () =>
@@ -524,7 +534,9 @@ describe('settlePermissions — a 200 that did not burn is not silent', () => {
   test('a 200 whose body has no success field is reported too', async () => {
     // Reading an absent `success` as a success is the failure this warning
     // exists to prevent.
-    global.fetch = jest.fn(async () => jsonResponse({ transaction: '0xtx' })) as unknown as typeof fetch
+    global.fetch = jest.fn(async () =>
+      jsonResponse({ transaction: '0xtx' }),
+    ) as unknown as typeof fetch
 
     await settle()
 

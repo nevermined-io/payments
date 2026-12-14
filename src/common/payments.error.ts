@@ -4,6 +4,8 @@
  */
 export class PaymentsError extends Error {
   code: string
+  /** HTTP status when preserved by the calling API, including x402 settlement. */
+  httpStatus?: number
 
   /**
    * Creates a new PaymentsError instance.
@@ -17,7 +19,9 @@ export class PaymentsError extends Error {
   }
 
   static fromBackend(message: string, error: any) {
-    return new PaymentsError(`${message}. ${error.message}`, error.code)
+    const result = new PaymentsError(`${message}. ${error.message}`, error.code)
+    result.httpStatus = error.httpStatus
+    return result
   }
 
   /**
