@@ -180,11 +180,14 @@ export interface PaymentMiddlewareOptions {
   /**
    * Custom error handler for payment failures.
    *
-   * Two contracts hang off this one hook, because the protocols differ:
+   * The hook contract depends on the stage and protocol:
    *
-   * - **x402**: the hook TAKES OVER the response. It is called instead of the
+   * - **x402 verification**: the hook TAKES OVER the response. It is called instead of the
    *   402 and nothing is written after it, so a handler that writes nothing
    *   leaves the request hanging.
+   * - **x402 settlement**: the hook is awaited for definite denials, with a
+   *   fallback 402 if it supplies no response or throws. Unknown outcomes are
+   *   logged without calling this response-owning hook, so paid output is delivered.
    * - **MPP**: the hook only NOTIFIES. The middleware keeps ownership and
    *   still sends the fresh challenge the documented retry loop needs —
    *   guarded on `res.headersSent`, so a hook that answers the request itself
@@ -1511,6 +1514,36 @@ export function paywall(
         // without emitting the payment-response receipt header (#1728).
         const originalEnd = res.end.bind(res) as (...args: Parameters<Response['end']>) => Response
         let settlementStarted = false
+        let settlementFailure: unknown = null
+
+        // Settlement hooks handle definite failures, including ones discovered
+        // after a stream flushed. A broken observer must not release a buffered body.
+        const reportSettlementFailure = async (error: unknown, definite = true): Promise<void> => {
+          if (definite) {
+            paymentContext.creditsToSettle = 0
+            if (!res.headersSent) {
+              res.statusCode = 402
+              res.removeHeader('ETag')
+              res.removeHeader(X402_HEADERS.PAYMENT_RESPONSE)
+              res.removeHeader('Content-Length')
+              res.removeHeader('Content-Encoding')
+              res.removeHeader('Transfer-Encoding')
+            }
+            console.error('Payment settlement failed:', error)
+          } else {
+            console.warn('Payment settlement outcome unknown (payment may have completed):', error)
+            // Existing hooks own the response and may send a denial. An unknown
+            // outcome may already be paid, so preserve the handler's response.
+            return
+          }
+          if (onPaymentError) {
+            try {
+              await onPaymentError(error as Error, req, res)
+            } catch (hookError) {
+              console.error('Payment settlement error hook failed:', hookError)
+            }
+          }
+        }
 
         // Armed before next() for the same reason as the MPP path: it captures
         // a byte baseline. A route declared `{ planId, credits, mpp: true }`
@@ -1536,6 +1569,12 @@ export function paywall(
                   agentRequestId: paymentContext.agentRequestId,
                 })
                 .then((settlement) => {
+                  if (settlement.success !== true) {
+                    settlementFailure = new Error(
+                      settlement.errorReason || 'Payment settlement was not completed',
+                    )
+                    return reportSettlementFailure(settlementFailure)
+                  }
                   // Only attach the receipt header if headers haven't flushed
                   // yet — streaming responses fire writeHead on the first
                   // chunk and may have already sent them by the time we land
@@ -1544,16 +1583,29 @@ export function paywall(
                     const settlementBase64 = Buffer.from(JSON.stringify(settlement)).toString(
                       'base64',
                     )
-                    res.setHeader(X402_HEADERS.PAYMENT_RESPONSE, settlementBase64)
+                    try {
+                      res.setHeader(X402_HEADERS.PAYMENT_RESPONSE, settlementBase64)
+                    } catch (receiptError) {
+                      console.error(
+                        'Payment settled but its receipt header could not be attached:',
+                        receiptError,
+                      )
+                    }
                   } else {
                     console.warn(
                       '[paymentMiddleware] headers already flushed; payment-response receipt not attached',
                     )
                   }
                   if (onAfterSettle) {
-                    return Promise.resolve(onAfterSettle(req, creditsToSettle, settlement)).then(
-                      () => undefined,
-                    )
+                    return Promise.resolve()
+                      .then(() => onAfterSettle(req, creditsToSettle, settlement))
+                      .then(() => undefined)
+                      .catch((hookError) => {
+                        console.error(
+                          'Payment after-settle hook failed after successful settlement:',
+                          hookError,
+                        )
+                      })
                   }
                   return undefined
                 })
@@ -1567,7 +1619,17 @@ export function paywall(
                 markX402TokenSpent(token)
                 spentTokenRefusal = settleError
               }
-              console.error('Payment settlement failed:', settleError)
+              // Only explicit client refusals establish failure. Timeouts,
+              // rate limits, 5xx and errors without a status can follow a charge.
+              const status = (settleError as { httpStatus?: number })?.httpStatus
+              const refused =
+                !!spentTokenRefusal ||
+                (typeof status === 'number' &&
+                  status >= 400 &&
+                  status < 500 &&
+                  ![408, 425, 429].includes(status))
+              if (refused) settlementFailure = settleError
+              return reportSettlementFailure(settleError, refused)
             })
         }
 
@@ -1609,22 +1671,38 @@ export function paywall(
 
           // Buffered response path: defer the real `end` until settlement
           // finishes so the receipt header makes it into the same response —
-          // and so a settlement refused as already-spent can still withhold the
-          // body the handler produced.
+          // and so an explicit settlement denial can withhold the handler body.
           runSettlement().finally(() => {
-            if (spentTokenRefusal && !res.headersSent) {
+            // An error hook may already have supplied a custom response.
+            if (res.writableEnded) return
+            if ((spentTokenRefusal || settlementFailure) && res.headersSent) {
+              // Keep its response, but never append the withheld handler body.
+              originalEnd('', 'utf8')
+              return
+            }
+            if ((spentTokenRefusal || settlementFailure) && !res.headersSent) {
               // The handler already ran, so the work is done and wasted; what
-              // must not happen is delivering it. Replace the body with the
-              // 402 the buyer would have got had `verify` been able to see the
-              // spent nonce.
-              const payload = JSON.stringify({
-                error:
-                  'This x402 access token was already used. Single-use (v3) tokens are consumed ' +
-                  'by their first settlement — mint a new token for this request.',
-                code: X402_TOKEN_ALREADY_USED_CODE,
-              })
+              // must not happen is delivering it. Replace the body with a
+              // safe payment error, retaining the already-used-token remedy.
+              const payload = JSON.stringify(
+                spentTokenRefusal
+                  ? {
+                      error:
+                        'This x402 access token was already used. Single-use (v3) tokens are consumed ' +
+                        'by their first settlement — mint a new token for this request.',
+                      code: X402_TOKEN_ALREADY_USED_CODE,
+                    }
+                  : {
+                      error: 'Payment settlement failed',
+                      message:
+                        'The protected response was withheld because payment could not settle.',
+                    },
+              )
               res.statusCode = 402
               res.removeHeader('ETag')
+              res.removeHeader(X402_HEADERS.PAYMENT_RESPONSE)
+              res.removeHeader('Content-Encoding')
+              res.removeHeader('Transfer-Encoding')
               res.setHeader('Content-Type', 'application/json')
               res.setHeader('Content-Length', Buffer.byteLength(payload))
               // `originalEnd` is Express's overloaded `end`; the 3-arg form
