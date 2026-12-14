@@ -164,6 +164,56 @@ describe('paymentMiddleware settlement coverage (#1728)', () => {
     orderTx: '0xabc',
   } satisfies SettlePermissionsResult
 
+  test.each([
+    [400, 402],
+    [401, 402],
+    [402, 402],
+    [403, 402],
+    [409, 402],
+    [408, 200],
+    [425, 200],
+    [429, 200],
+    [500, 200],
+    [503, 200],
+    [undefined, 200],
+  ])('raised settlement error HTTP %s yields %s', async (httpStatus, status) => {
+    const log = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const failure = Object.assign(new Error('private settlement detail'), {
+      code: 'BCK.X402.TEST',
+      httpStatus,
+    })
+    const onAfterSettle = jest.fn()
+    const onPaymentError = jest.fn()
+    const settle = jest.fn().mockRejectedValue(failure)
+    let context: any
+    const { port, close } = await startServer(
+      (req, res) => {
+        context = (req as any).paymentContext
+        res.json({ secret: 'protected output' })
+      },
+      settle,
+      { onAfterSettle, onPaymentError },
+    )
+    try {
+      const result = await postWithToken(port)
+      expect(result.status).toBe(status)
+      expect(result.body.includes('protected output')).toBe(status === 200)
+      expect(result.body).not.toContain('private settlement detail')
+      expect(result.paymentResponseHeader).toBeUndefined()
+      expect(onAfterSettle).not.toHaveBeenCalled()
+      expect(onPaymentError).toHaveBeenCalledWith(failure, expect.anything(), expect.anything())
+      expect(settle).toHaveBeenCalledTimes(1)
+      expect(context.creditsToSettle).toBe(status === 200 ? 1 : 0)
+      if (status === 200)
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('outcome unknown'), failure)
+    } finally {
+      log.mockRestore()
+      warn.mockRestore()
+      await close()
+    }
+  })
+
   test.each([false, true])(
     'a broken error observer cannot release a denied body (async=%s)',
     async (asyncHook) => {

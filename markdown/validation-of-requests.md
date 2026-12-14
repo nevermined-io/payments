@@ -522,6 +522,15 @@ response whose headers or chunks have already been written cannot be recalled;
 the same failure signals still run. Buffer protected output when delivery must
 wait for settlement. These signals do not prove that no earlier charge occurred.
 
+Raised settlement errors use their actual HTTP status (`PaymentsError.httpStatus`):
+400–499 refusals withhold buffered output, except 408, 425 and 429. Those
+exceptions, 5xx, network errors and errors without a status preserve delivery,
+report an **unknown outcome** through the warning log and `onPaymentError`, and
+attach no receipt or success callback. Payment may already have completed;
+settlement is not retried. The existing already-used-token refusal remains
+deterministic even when its HTTP status is unavailable. The context amount on
+an unknown outcome remains the requested amount, not confirmed payment.
+
 ## Related Documentation
 
 - [Querying an Agent](./querying-an-agent) - How subscribers generate and use tokens

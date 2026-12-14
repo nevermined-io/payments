@@ -657,11 +657,13 @@ export class FacilitatorAPI extends BasePaymentsAPI {
               'their first settlement — mint a new token for this request instead of retrying ' +
               'with the same one.',
             code: errorCode,
+            httpStatus: response.status,
           })
         }
         throw PaymentsError.fromBackend(errorMessage, {
           message: errorMessage,
           code: errorCode,
+          httpStatus: response.status,
         })
       }
       const result = (await response.json()) as SettlePermissionsResult

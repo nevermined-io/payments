@@ -1517,17 +1517,21 @@ export function paywall(
 
         // Settlement hooks observe failures, including ones discovered after
         // a stream flushed. A broken observer must not release a buffered body.
-        const reportSettlementFailure = async (error: unknown): Promise<void> => {
-          paymentContext.creditsToSettle = 0
-          if (!res.headersSent) {
-            res.statusCode = 402
-            res.removeHeader('ETag')
-            res.removeHeader(X402_HEADERS.PAYMENT_RESPONSE)
-            res.removeHeader('Content-Length')
-            res.removeHeader('Content-Encoding')
-            res.removeHeader('Transfer-Encoding')
+        const reportSettlementFailure = async (error: unknown, definite = true): Promise<void> => {
+          if (definite) {
+            paymentContext.creditsToSettle = 0
+            if (!res.headersSent) {
+              res.statusCode = 402
+              res.removeHeader('ETag')
+              res.removeHeader(X402_HEADERS.PAYMENT_RESPONSE)
+              res.removeHeader('Content-Length')
+              res.removeHeader('Content-Encoding')
+              res.removeHeader('Transfer-Encoding')
+            }
+            console.error('Payment settlement failed:', error)
+          } else {
+            console.warn('Payment settlement outcome unknown (payment may have completed):', error)
           }
-          console.error('Payment settlement failed:', error)
           if (onPaymentError) {
             try {
               await onPaymentError(error as Error, req, res)
@@ -1611,8 +1615,17 @@ export function paywall(
                 markX402TokenSpent(token)
                 spentTokenRefusal = settleError
               }
-              if (spentTokenRefusal) return reportSettlementFailure(settleError)
-              else console.error('Payment settlement failed:', settleError)
+              // Only explicit client refusals establish failure. Timeouts,
+              // rate limits, 5xx and errors without a status can follow a charge.
+              const status = (settleError as { httpStatus?: number })?.httpStatus
+              const refused =
+                !!spentTokenRefusal ||
+                (typeof status === 'number' &&
+                  status >= 400 &&
+                  status < 500 &&
+                  ![408, 425, 429].includes(status))
+              if (refused) settlementFailure = settleError
+              return reportSettlementFailure(settleError, refused)
             })
         }
 
