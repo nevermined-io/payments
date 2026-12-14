@@ -512,6 +512,27 @@ A request that matches no key is not protected. Use `paywall` for routes the map
 9. **Never Retry a Spent Token**: Treat `BCK.X402.0059` as "mint a new token", not as a transient settlement failure
 10. **Relay Tokens Verbatim**: Do not re-encode, trim or normalise `payment-signature` — a v3 envelope that disagrees with its signature is rejected as forgery
 
+### Settlement failures in Express
+
+For x402 buffered responses, an explicit `success: false` settlement withholds
+the protected body and returns HTTP 402. No payment receipt is attached and
+`onAfterSettle` is not called; `paymentContext.creditsToSettle` becomes zero.
+`onPaymentError` and the error log report the failure to the seller. A streamed
+response whose headers or chunks have already been written cannot be recalled;
+the same failure signals still run. Buffer protected output when delivery must
+wait for settlement. These signals do not prove that no earlier charge occurred.
+
+Raised settlement errors use their actual HTTP status (`PaymentsError.httpStatus`):
+400–499 refusals withhold buffered output, except 408, 425 and 429. Those
+exceptions, 5xx, network errors and errors without a status preserve delivery,
+report an **unknown outcome** through the warning log, and
+attach no receipt or success callback. Payment may already have completed;
+settlement is not retried. The existing already-used-token refusal remains
+deterministic even when its HTTP status is unavailable. The context amount on
+an unknown outcome remains the requested amount, not confirmed payment. The
+response-owning `onPaymentError` hook is not called for unknown outcomes, so it
+cannot replace a response the buyer may already have paid for.
+
 ## Related Documentation
 
 - [Querying an Agent](./querying-an-agent) - How subscribers generate and use tokens
@@ -525,3 +546,4 @@ A request that matches no key is not protected. Use `paywall` for routes the map
 - `src/x402/facilitator-api.ts` (buildPaymentRequired, verifyPermissions, settlePermissions)
 - `tests/e2e/test_payments_e2e.test.ts` (MockAgentServer class, complete validation flow)
 - `tests/e2e/test_x402_e2e.test.ts` (lines 135-150, verification examples)
+

@@ -42,13 +42,21 @@ function buildMockPayments(opts: { settleSpy: jest.Mock; verifySpy?: jest.Mock }
   } as any
 }
 
-async function startServer(handler: (req: Request, res: Response) => void, settleSpy: jest.Mock) {
+async function startServer(
+  handler: (req: Request, res: Response) => void,
+  settleSpy: jest.Mock,
+  options = {},
+) {
   const app = express()
   app.use(express.json())
   app.use(
-    paymentMiddleware(buildMockPayments({ settleSpy }), {
-      'POST /protected': { planId: '12345', credits: 1, scheme: 'nvm:card-delegation' },
-    }),
+    paymentMiddleware(
+      buildMockPayments({ settleSpy }),
+      {
+        'POST /protected': { planId: '12345', credits: 1, scheme: 'nvm:card-delegation' },
+      },
+      options,
+    ),
   )
   app.post('/protected', handler)
 
@@ -70,6 +78,8 @@ async function postWithToken(port: number): Promise<{
   status: number
   body: string
   paymentResponseHeader: string | undefined
+  contentEncoding: string | undefined
+  transferEncoding: string | undefined
 }> {
   return new Promise((resolve, reject) => {
     const req = http.request(
@@ -92,6 +102,8 @@ async function postWithToken(port: number): Promise<{
             body: Buffer.concat(chunks).toString(),
             paymentResponseHeader:
               (res.headers[X402_HEADERS.PAYMENT_RESPONSE] as string) ?? undefined,
+            contentEncoding: res.headers['content-encoding'],
+            transferEncoding: res.headers['transfer-encoding'],
           })
         })
       },
@@ -102,6 +114,43 @@ async function postWithToken(port: number): Promise<{
 }
 
 describe('paymentMiddleware settlement coverage (#1728)', () => {
+  test.each([false, true])('reports a returned denial (streamed=%s)', async (streamed) => {
+    const log = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+    const onAfterSettle = jest.fn()
+    const onPaymentError = jest.fn()
+    let context: any
+    const settle = jest.fn().mockResolvedValue({
+      success: false,
+      errorReason: 'private settlement detail',
+      transaction: '',
+      network: 'eip155:84532',
+    } satisfies SettlePermissionsResult)
+    const { port, close } = await startServer(
+      (req, res) => {
+        context = (req as any).paymentContext
+        if (streamed) res.write('protected output')
+        res.end(streamed ? undefined : 'protected output')
+      },
+      settle,
+      { onAfterSettle, onPaymentError },
+    )
+    try {
+      const result = await postWithToken(port)
+      expect(result.status).toBe(streamed ? 200 : 402)
+      expect(result.body.includes('protected output')).toBe(streamed)
+      expect(result.body).not.toContain('private settlement detail')
+      expect(result.paymentResponseHeader).toBeUndefined()
+      expect(onAfterSettle).not.toHaveBeenCalled()
+      expect(onPaymentError).toHaveBeenCalledTimes(1)
+      expect(context.creditsToSettle).toBe(0)
+      expect(log).toHaveBeenCalled()
+      expect(settle).toHaveBeenCalledTimes(1)
+    } finally {
+      log.mockRestore()
+      await close()
+    }
+  })
+
   // `transaction` and `network` are required on the model and were missing here;
   // these tests read neither, so the values only have to be coherent. They match
   // the pre-existing hex `orderTx`, i.e. a crypto rail whose settle had to order
@@ -114,6 +163,238 @@ describe('paymentMiddleware settlement coverage (#1728)', () => {
     creditsRedeemed: '1',
     orderTx: '0xabc',
   } satisfies SettlePermissionsResult
+
+  test.each([
+    [400, 402],
+    [401, 402],
+    [402, 402],
+    [403, 402],
+    [409, 402],
+    [408, 200],
+    [425, 200],
+    [429, 200],
+    [500, 200],
+    [503, 200],
+    [undefined, 200],
+  ])('raised settlement error HTTP %s yields %s', async (httpStatus, status) => {
+    const log = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const failure = Object.assign(new Error('private settlement detail'), {
+      code: 'BCK.X402.TEST',
+      httpStatus,
+    })
+    const onAfterSettle = jest.fn()
+    const onPaymentError = jest.fn()
+    const settle = jest.fn().mockRejectedValue(failure)
+    let context: any
+    const { port, close } = await startServer(
+      (req, res) => {
+        context = (req as any).paymentContext
+        res.json({ secret: 'protected output' })
+      },
+      settle,
+      { onAfterSettle, onPaymentError },
+    )
+    try {
+      const result = await postWithToken(port)
+      expect(result.status).toBe(status)
+      expect(result.body.includes('protected output')).toBe(status === 200)
+      expect(result.body).not.toContain('private settlement detail')
+      expect(result.paymentResponseHeader).toBeUndefined()
+      expect(onAfterSettle).not.toHaveBeenCalled()
+      if (status === 402)
+        expect(onPaymentError).toHaveBeenCalledWith(failure, expect.anything(), expect.anything())
+      else expect(onPaymentError).not.toHaveBeenCalled()
+      expect(settle).toHaveBeenCalledTimes(1)
+      expect(context.creditsToSettle).toBe(status === 200 ? 1 : 0)
+      if (status === 200)
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('outcome unknown'), failure)
+    } finally {
+      log.mockRestore()
+      warn.mockRestore()
+      await close()
+    }
+  })
+
+  test.each([408, 425, 429, 503, undefined])(
+    'a response-owning error hook cannot replace output on unknown settlement HTTP %s',
+    async (httpStatus) => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+      const failure = Object.assign(new Error('private settlement detail'), { httpStatus })
+      const onPaymentError = jest.fn((_error, _req, res: Response) => {
+        res.status(402).json({ error: 'custom denial' })
+      })
+      const settle = jest.fn().mockRejectedValue(failure)
+      const { port, close } = await startServer(
+        (_req, res) => res.json({ answer: 'protected output' }),
+        settle,
+        { onPaymentError },
+      )
+      try {
+        const result = await postWithToken(port)
+        expect(result.status).toBe(200)
+        expect(JSON.parse(result.body)).toEqual({ answer: 'protected output' })
+        expect(result.paymentResponseHeader).toBeUndefined()
+        expect(onPaymentError).not.toHaveBeenCalled()
+        expect(settle).toHaveBeenCalledTimes(1)
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('outcome unknown'), failure)
+      } finally {
+        warn.mockRestore()
+        await close()
+      }
+    },
+  )
+
+  test.each([false, true])(
+    'a broken error observer cannot release a denied body (async=%s)',
+    async (asyncHook) => {
+      const log = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+      const failure = new Error('observer failed')
+      const onPaymentError = asyncHook
+        ? jest.fn().mockRejectedValue(failure)
+        : jest.fn(() => {
+            throw failure
+          })
+      const { port, close } = await startServer(
+        (_req, res) => {
+          res.json({ secret: 'protected output' })
+        },
+        jest.fn().mockResolvedValue({
+          ...baseSettlement,
+          success: false,
+        } satisfies SettlePermissionsResult),
+        { onPaymentError },
+      )
+      try {
+        const result = await postWithToken(port)
+        expect(result.status).toBe(402)
+        expect(result.body).not.toContain('protected output')
+        expect(onPaymentError).toHaveBeenCalledTimes(1)
+      } finally {
+        log.mockRestore()
+        await close()
+      }
+    },
+  )
+
+  test.each([
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ])('an error hook can send its own denial (end=%s delayed=%s)', async (end, delayed) => {
+    const log = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+    const onPaymentError = jest.fn(async (_error, _req, res: Response) => {
+      if (delayed) await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(res.statusCode).toBe(402)
+      expect(res.getHeader('Content-Length')).toBeUndefined()
+      res.status(402)
+      if (end) res.end('custom denial')
+      else res.write('custom denial')
+    })
+    const { port, close } = await startServer(
+      (_req, res) => {
+        res.json({ secret: 'protected output' })
+      },
+      jest
+        .fn()
+        .mockResolvedValue({ ...baseSettlement, success: false } satisfies SettlePermissionsResult),
+      { onPaymentError },
+    )
+    try {
+      const result = await postWithToken(port)
+      expect(result.status).toBe(402)
+      expect(result.body).toBe('custom denial')
+      expect(result.paymentResponseHeader).toBeUndefined()
+    } finally {
+      log.mockRestore()
+      await close()
+    }
+  })
+
+  test('a receipt header error cannot hide a successful payment', async () => {
+    const log = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+    const onAfterSettle = jest.fn()
+    const onPaymentError = jest.fn()
+    const { port, close } = await startServer(
+      (_req, res) => {
+        const originalSetHeader = res.setHeader.bind(res)
+        jest.spyOn(res, 'setHeader').mockImplementation((name, value) => {
+          if (name === X402_HEADERS.PAYMENT_RESPONSE) throw new Error('receipt unavailable')
+          return originalSetHeader(name, value)
+        })
+        res.json({ answer: 'protected output' })
+      },
+      jest.fn().mockResolvedValue(baseSettlement),
+      { onAfterSettle, onPaymentError },
+    )
+    try {
+      const result = await postWithToken(port)
+      expect(result.status).toBe(200)
+      expect(result.body).toContain('protected output')
+      expect(result.paymentResponseHeader).toBeUndefined()
+      expect(onAfterSettle).toHaveBeenCalledTimes(1)
+      expect(onPaymentError).not.toHaveBeenCalled()
+    } finally {
+      log.mockRestore()
+      await close()
+    }
+  })
+
+  test('replacement denial discards the original response framing', async () => {
+    const log = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { port, close } = await startServer(
+      (_req, res) => {
+        res.setHeader('Content-Encoding', 'gzip')
+        res.setHeader('Transfer-Encoding', 'chunked')
+        res.end('protected output')
+      },
+      jest
+        .fn()
+        .mockResolvedValue({ ...baseSettlement, success: false } satisfies SettlePermissionsResult),
+    )
+    try {
+      const result = await postWithToken(port)
+      expect(result.status).toBe(402)
+      expect(result.contentEncoding).toBeUndefined()
+      expect(result.transferEncoding).toBeUndefined()
+      expect(JSON.parse(result.body).error).toBe('Payment settlement failed')
+    } finally {
+      log.mockRestore()
+      await close()
+    }
+  })
+
+  test.each([false, true])(
+    'a broken success observer cannot withhold paid output (async=%s)',
+    async (asyncHook) => {
+      const log = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+      const failure = Object.assign(new Error('downstream error'), { code: 'BCK.X402.0059' })
+      const onAfterSettle = asyncHook
+        ? jest.fn().mockRejectedValue(failure)
+        : jest.fn(() => {
+            throw failure
+          })
+      const onPaymentError = jest.fn()
+      const { port, close } = await startServer(
+        (_req, res) => {
+          res.json({ secret: 'protected output' })
+        },
+        jest.fn().mockResolvedValue(baseSettlement),
+        { onAfterSettle, onPaymentError },
+      )
+      try {
+        const result = await postWithToken(port)
+        expect(result.status).toBe(200)
+        expect(result.body).toContain('protected output')
+        expect(result.paymentResponseHeader).toBeDefined()
+        expect(onPaymentError).not.toHaveBeenCalled()
+      } finally {
+        log.mockRestore()
+        await close()
+      }
+    },
+  )
 
   test('settles when handler uses res.json', async () => {
     const settleSpy = jest.fn().mockResolvedValue(baseSettlement)
