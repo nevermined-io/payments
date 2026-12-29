@@ -22,13 +22,16 @@ let environmentOptionDeprecationWarned = false
  */
 export const CURRENT_ORG_ID_HEADER = 'X-Current-Org-Id'
 
+/** Makes a card settle safe to retry: the backend charges once per key. */
+export const IDEMPOTENCY_KEY_HEADER = 'Idempotency-Key'
+
 /**
  * Set of header names that callers can pass to `getBackendHTTPOptions` via
  * `extraHeaders`. Anything outside this set is dropped silently so a stray
  * `Authorization` or `Content-Type` override can't clobber the SDK's
  * transport security headers.
  */
-const ALLOWED_EXTRA_HEADERS = new Set<string>([CURRENT_ORG_ID_HEADER])
+const ALLOWED_EXTRA_HEADERS = new Set<string>([CURRENT_ORG_ID_HEADER, IDEMPOTENCY_KEY_HEADER])
 
 /**
  * Options accepted by publication methods (`registerAgent`,
@@ -236,7 +239,7 @@ export abstract class BasePaymentsAPI {
     if (extraHeaders) {
       // Allowlist callers' header overrides so a passed-in `Authorization`
       // or `Content-Type` can't clobber the SDK's transport security
-      // headers. Today only `X-Current-Org-Id` is allowed through.
+      // headers.
       for (const [name, value] of Object.entries(extraHeaders)) {
         if (ALLOWED_EXTRA_HEADERS.has(name)) {
           headers[name] = value

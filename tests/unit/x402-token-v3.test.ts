@@ -293,6 +293,23 @@ describe('settlePermissions — raised errors preserve status and actionable cod
       x402AccessToken: v3Token(),
     })
 
+  test.each([
+    [undefined, undefined],
+    ['op-1', '"op-1"'],
+    ['a, "b" \\c', '"a, \\"b\\" \\\\c"'],
+  ])('sends idempotencyKey %p as the header %p', async (idempotencyKey, header) => {
+    const fetchMock = jest.fn().mockResolvedValue(jsonResponse({ success: true }))
+    globalThis.fetch = fetchMock
+    await payments.facilitator.settlePermissions({
+      paymentRequired: buildPaymentRequired('plan-1'),
+      x402AccessToken: v3Token(),
+      idempotencyKey,
+    })
+    const init = fetchMock.mock.calls[0][1]
+    expect(init.headers['Idempotency-Key']).toBe(header)
+    expect(JSON.parse(init.body)).not.toHaveProperty('idempotencyKey')
+  })
+
   test.each([400, 402, 408, 429, 500, 503])(
     'preserves HTTP %s independently of the backend code',
     async (status) => {
