@@ -368,6 +368,10 @@ describe('x402 in-band: paywall wrapper', () => {
     const fallbackArg = payments.facilitator.settlePermissions.mock.calls[1][0]
     expect(fallbackArg.paymentRequired.resource.url).toBe('https://srv.example/http')
     expect(fallbackArg.paymentRequired.resource.url).not.toBe('POST')
+    // Both attempts settle under one key, so a first attempt that charged is not charged again.
+    const primaryArg = payments.facilitator.settlePermissions.mock.calls[0][0]
+    expect(primaryArg.idempotencyKey).toBeTruthy()
+    expect(fallbackArg.idempotencyKey).toBe(primaryArg.idempotencyKey)
     expect(out._meta[X402_PAYMENT_RESPONSE_META_KEY].success).toBe(true)
   })
 

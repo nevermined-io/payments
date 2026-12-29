@@ -418,6 +418,7 @@ export class PaymentsRequestHandler extends DefaultRequestHandler {
       paymentRequired,
       x402AccessToken: bearerToken,
       maxAmount: BigInt(creditsUsed),
+      agentRequestId: httpContext?.validation?.agentRequestId,
     })
   }
 
