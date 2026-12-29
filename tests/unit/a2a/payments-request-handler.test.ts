@@ -125,7 +125,9 @@ describe('PaymentsRequestHandler', () => {
       } as TaskStatusUpdateEvent
 
       const handleTaskFinalization = (handler as any).handleTaskFinalization.bind(handler)
-      await handleTaskFinalization(mockResultManager, event, 'BEARER_TOKEN')
+      await handleTaskFinalization(mockResultManager, event, 'BEARER_TOKEN', {
+        validation: { agentRequestId: 'ar-1' },
+      })
 
       expect(settleMock).toHaveBeenCalledTimes(1)
       expect(settleMock).toHaveBeenCalledWith({
@@ -142,6 +144,8 @@ describe('PaymentsRequestHandler', () => {
         },
         x402AccessToken: 'BEARER_TOKEN',
         maxAmount: 5n,
+        // What makes a repeated card settle charge once.
+        agentRequestId: 'ar-1',
       })
       // `txHash` is the A2A metadata key, sourced from the wire's `transaction`;
       // `creditsCharged` reports what was REDEEMED (3), not what was requested (5).

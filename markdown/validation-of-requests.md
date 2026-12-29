@@ -414,6 +414,7 @@ const settlement = await agentPayments.facilitator.settlePermissions({
   batch: false,                // Batch settlement (optional)
   marginPercent: 5,            // Add 5% margin to calculated cost (optional)
   agentRequestId: 'req-123',   // Request ID from verification (optional)
+  idempotencyKey: 'op-456',    // Same key on a retry = no second card charge (optional)
 })
 ```
 

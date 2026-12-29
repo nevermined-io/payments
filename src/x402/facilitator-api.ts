@@ -50,7 +50,7 @@
  * ```
  */
 
-import { BasePaymentsAPI } from '../api/base-payments.js'
+import { BasePaymentsAPI, IDEMPOTENCY_KEY_HEADER } from '../api/base-payments.js'
 import { API_URL_SETTLE_PERMISSIONS, API_URL_VERIFY_PERMISSIONS } from '../api/nvm-api.js'
 import { PaymentsError } from '../common/payments.error.js'
 import {
@@ -180,8 +180,17 @@ export interface SettlePermissionsParams {
   x402AccessToken: string
   /** Number of credits to burn (optional) */
   maxAmount?: bigint
-  /** Agent request ID for observability tracking. Returned by verifyPermissions. */
+  /**
+   * Agent request ID for observability tracking. Returned by verifyPermissions. Also makes a card
+   * settle safe to retry when there is no `idempotencyKey` and `batch` is not true.
+   */
   agentRequestId?: string
+  /**
+   * Makes a card settle (`nvm:card-delegation`) safe to retry: repeat the call with the same key
+   * and the first result comes back, with no second charge. Use a new value (a UUID) for each paid
+   * operation, at most 256 characters. Defaults to `agentRequestId` unless `batch` is true.
+   */
+  idempotencyKey?: string
   /** Whether this is a batch request (multiple LLM calls under one agentRequestId) */
   batch?: boolean
   /** Margin percentage (0-10) for credit calculation. Mutually exclusive with maxAmount when agentRequestId provided. */
@@ -588,6 +597,7 @@ export class FacilitatorAPI extends BasePaymentsAPI {
    *   - x402AccessToken: X402 access token (contains planId, subscriberAddress, agentId)
    *   - maxAmount: number of credits to burn (optional, bigint)
    *   - agentRequestId: Agent request ID for observability tracking (optional)
+   *   - idempotencyKey: Makes a card settle safe to retry (optional)
    *   - batch: Whether this is a batch request (optional)
    *   - marginPercent: Margin percentage for credit calculation (optional)
    * @returns A promise that resolves to a settlement result with transaction details
@@ -595,8 +605,15 @@ export class FacilitatorAPI extends BasePaymentsAPI {
    * @throws PaymentsError if settlement fails
    */
   async settlePermissions(params: SettlePermissionsParams): Promise<SettlePermissionsResult> {
-    const { paymentRequired, x402AccessToken, maxAmount, agentRequestId, batch, marginPercent } =
-      params
+    const {
+      paymentRequired,
+      x402AccessToken,
+      maxAmount,
+      agentRequestId,
+      idempotencyKey,
+      batch,
+      marginPercent,
+    } = params
 
     const url = new URL(API_URL_SETTLE_PERMISSIONS, this.environment.backend)
 
@@ -622,7 +639,14 @@ export class FacilitatorAPI extends BasePaymentsAPI {
     // The backend /settle endpoint runs an OPTIONAL guard that tolerates the
     // header's absence today, so this is non-breaking; it pre-positions for
     // the later strict-guard flip. See nevermined-io/nvm-monorepo#1570.
-    const options = this.getBackendHTTPOptions('POST', body)
+    const options = this.getBackendHTTPOptions(
+      'POST',
+      body,
+      // A quoted string (RFC 9651), so a key holding a comma is not read as two headers.
+      idempotencyKey === undefined
+        ? undefined
+        : { [IDEMPOTENCY_KEY_HEADER]: `"${idempotencyKey.replace(/["\\]/g, '\\$&')}"` },
+    )
 
     try {
       const response = await fetch(url, options)
