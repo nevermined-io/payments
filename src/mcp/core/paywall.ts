@@ -1,6 +1,7 @@
 /**
  * Main paywall decorator for MCP handlers (tools, resources, prompts)
  */
+import { randomUUID } from 'crypto'
 import { Address, isValidScheme } from '../../common/types.js'
 import type { Payments } from '../../payments.js'
 import { decodeAccessToken, encodeAccessToken } from '../../utils.js'
@@ -228,6 +229,7 @@ export class PaywallDecorator {
               authResult.logicalUrl,
               authResult.httpUrl,
               'POST',
+              authResult.agentRequest?.agentRequestId,
             )
           }
           return wrapAsyncIterable(
@@ -251,6 +253,7 @@ export class PaywallDecorator {
           // (matches the streaming site above)
           authResult.httpUrl,
           'POST',
+          authResult.agentRequest?.agentRequestId,
         )
 
         // Settlement failed AFTER the tool executed: per the x402 v2 MCP
@@ -345,6 +348,7 @@ export class PaywallDecorator {
     endpoint?: string,
     fallbackEndpoint?: string,
     httpVerb?: string,
+    agentRequestId?: string,
   ): Promise<SettlePermissionsResult | undefined> {
     // No settlement for free / no-credit calls — signalled to the caller as
     // `undefined` so the spec receipt (_meta["x402/payment-response"]) is omitted.
@@ -356,6 +360,8 @@ export class PaywallDecorator {
     const scheme = isValidScheme(decoded?.accepted?.scheme)
       ? decoded.accepted.scheme
       : 'nvm:erc4337'
+    // One key for both attempts below: the first may have charged the card before it failed.
+    const idempotencyKey = agentRequestId || randomUUID()
     try {
       const paymentRequired: X402PaymentRequired = buildPaymentRequired(planId, {
         endpoint: endpoint || '',
@@ -369,6 +375,8 @@ export class PaywallDecorator {
         paymentRequired,
         x402AccessToken: token,
         maxAmount: credits,
+        agentRequestId,
+        idempotencyKey,
       })
     } catch (primaryError) {
       // If logical URL fails and we have an HTTP URL fallback, retry with it
@@ -387,6 +395,8 @@ export class PaywallDecorator {
             paymentRequired,
             x402AccessToken: token,
             maxAmount: credits,
+            agentRequestId,
+            idempotencyKey,
           })
         } catch (fallbackError) {
           // Fallback also failed, use fallback error as the reported error
